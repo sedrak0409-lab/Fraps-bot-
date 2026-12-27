@@ -17,7 +17,7 @@ except ImportError:
 
 TOKEN = os.getenv("BOT_TOKEN")
 LOG_CHANNEL_ID = 1027271922681856
-ADMIN_ROLE_IDS = []
+ADMIN_ROLE_IDS = [1027267297527808]
 
 intents = discord.Intents.default()
 intents.voice_states = True
