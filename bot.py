@@ -33,13 +33,11 @@ log = logging.getLogger("recorder")
 RATE = 48000
 BITRATE = 64000
 
-
 def number(name, default, low, high):
     value = os.getenv(name, str(default)).strip()
     if not value.isdecimal() or not low <= int(value) <= high:
         raise ValueError(f"{name} должен быть целым числом от {low} до {high}.")
     return int(value)
-
 
 LOG_CHANNEL_ID = number("LOG_CHANNEL_ID", 1027271922681856, 1, 2**64 - 1)
 roles = os.getenv("ADMIN_ROLE_IDS", "1027267297527808").split(",")
@@ -54,11 +52,9 @@ intents.voice_states = True
 intents.guilds = True
 bot = api.Bot(intents=intents, allowed_mentions=api.AllowedMentions.none())
 
-
 def duration(seconds):
     m, s = divmod(max(0, int(seconds)), 60)
     return f"{m:02}:{s:02}"
-
 
 class Parts:
     """One independent MP3 per attachment. All I/O runs on the mixer thread."""
@@ -119,7 +115,6 @@ class Parts:
             self.resources.close()
             self.files.clear()
 
-
 class Mixer:
     """Mix incoming PCM in one-second blocks, keeping a second for network jitter."""
 
@@ -133,8 +128,6 @@ class Mixer:
     def push(self, stamp, uid, pcm):
         stereo = np.frombuffer(pcm, dtype="<i2").reshape(-1, 2)
         mono = (stereo[:, 0].astype(np.int32) + stereo[:, 1]) // 2
-        # Arrival time is the end of the received frame. Keep small jitter
-        # together for continuous speech, but preserve real gaps between utterances.
         expected = max(0, stamp - len(mono))
         pos = self.cursor.get(uid, expected)
         if abs(pos - expected) > RATE // 12:
@@ -169,9 +162,7 @@ class Mixer:
             self.flush_until((self.end + RATE - 1) // RATE)
         self.output.finish()
 
-
 class Recorder(api.sinks.Sink):
-    # Pycord 2.0's receiver expects a leaf sink with these three methods/attributes.
     _sink_listeners = ()
 
     def walk_children(self, *, with_self=False):
@@ -236,7 +227,6 @@ class Recorder(api.sinks.Sink):
                 self.drops += 1
 
     def cleanup(self):
-        # Also called by pylolka on its own executor. Never finalize twice.
         with self.lock:
             if self.stopped is None:
                 self.stopped = self.clock()
@@ -269,7 +259,6 @@ class Recorder(api.sinks.Sink):
         if cancel or self.failed.is_set() or not self.mixer.audible:
             self.parts.close()
 
-
 @dataclass
 class Session:
     gid: int
@@ -288,16 +277,14 @@ class Session:
     problem: bool = False
     empty_since: float | None = None
     move_pending: bool = False
+    ready: bool = False
     notice_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
-
 sessions: dict[int, Session] = {}
-
 
 def can_manage(member):
     guild_id = getattr(getattr(member, "guild", None), "id", None)
     return any(r.id != guild_id and r.id in ADMIN_ROLE_IDS for r in getattr(member, "roles", ()))
-
 
 async def allowed(ctx):
     if not ctx.guild:
@@ -308,10 +295,8 @@ async def allowed(ctx):
         return True
     return False
 
-
 class SetupError(Exception):
     pass
-
 
 async def destination(guild):
     channel = bot.get_channel(LOG_CHANNEL_ID)
@@ -326,7 +311,6 @@ async def destination(guild):
         raise SetupError("Боту нужны доступ к логам, отправка сообщений и прикрепление файлов.")
     return channel
 
-
 def check_voice(ctx):
     voice = getattr(getattr(ctx.author, "voice", None), "channel", None)
     if voice is None:
@@ -336,14 +320,12 @@ def check_voice(ctx):
         raise SetupError("Боту нужны права видеть голосовой канал и подключаться к нему.")
     return voice
 
-
 def board(s):
     state = "⏸ Запись на паузе" if s.sink and s.sink.pause_at is not None else "🔴 Идёт запись"
     return (
         f"{state} в <#{s.voice.id}> · начал <@{s.author}> · лимит {s.seconds // 60} мин.\n"
         "Записываются голоса участников. Управление — /pause, /resume, /stop, /cancel."
     )
-
 
 async def update_notice(s, text):
     if s.notice is None:
@@ -358,7 +340,6 @@ async def update_notice(s, text):
     except Exception:
         log.exception("Не удалось обновить уведомление на сервере %s", s.gid)
 
-
 async def disconnect(vc):
     if vc is None:
         return True
@@ -369,16 +350,13 @@ async def disconnect(vc):
         log.exception("Не удалось отключить голосового клиента")
         return False
 
-
 def request_end(s, reason, cancel=False, *, natural=False):
-    # All callers run on the bot loop. Reserve the only finalizer before yielding.
     if s.ending is None and sessions.get(s.gid) is s and s.sink is not None:
         if cancel:
             s.sink.discard.set()
         s.sink.cleanup()
         s.ending = asyncio.create_task(finalize(s, reason, cancel, natural))
     return s.ending
-
 
 def recorded(s, error):
     if s.done.is_set():
@@ -389,7 +367,6 @@ def recorded(s, error):
         log.warning("Голосовой клиент завершился с ошибкой %s", type(error).__name__)
     s.sink.cleanup()
     request_end(s, "голосовое соединение завершено", natural=True)
-
 
 async def upload(s):
     parts = s.sink.parts
@@ -417,7 +394,6 @@ async def upload(s):
         log.exception("Ошибка отправки в канал логов сервера %s", s.gid)
         return f"⚠️ Подтверждена отправка {sent} из {total} частей. Проверьте канал логов."
     return f"В логи отправлено частей MP3 — {sent}."
-
 
 async def finalize(s, reason, cancel, natural):
     if s.watch and s.watch is not asyncio.current_task():
@@ -457,7 +433,6 @@ async def finalize(s, reason, cancel, natural):
     await update_notice(s, text)
     return text
 
-
 def stop_reason(s, now):
     if s.sink.failed.is_set():
         return "ошибка обработки звука"
@@ -465,7 +440,8 @@ def stop_reason(s, now):
         return "достигнут лимит времени"
     if not s.vc.is_connected():
         return "потеряно соединение"
-    if getattr(s.vc.channel, "id", None) != s.voice.id:
+    ch_id = getattr(getattr(s.vc, "channel", None), "id", None)
+    if ch_id is not None and ch_id != s.voice.id:
         return "бот перемещён в другой канал"
     if EMPTY_SECONDS:
         states = getattr(s.voice, "voice_states", None)
@@ -480,7 +456,6 @@ def stop_reason(s, now):
                 return "канал опустел"
     return None
 
-
 async def watchdog(s):
     try:
         while sessions.get(s.gid) is s and not s.ending:
@@ -493,16 +468,15 @@ async def watchdog(s):
         log.exception("Ошибка контроля состояния")
         request_end(s, "ошибка контроля состояния")
 
-
 @bot.event
 async def on_voice_state_update(member, before, after):
     s = sessions.get(member.guild.id)
-    if not s or not member.guild.me or member.id != member.guild.me.id or s.ending:
+    if not s or not s.ready or not member.guild.me or member.id != member.guild.me.id or s.ending:
         return
-    if getattr(after.channel, "id", None) != s.voice.id:
+    after_id = getattr(getattr(after, "channel", None), "id", None)
+    if after_id != s.voice.id:
         s.move_pending = True
         request_end(s, "бот покинул исходный канал")
-
 
 @bot.slash_command(
     name="rec", description="Начать запись с согласия участников. minutes — лимит в минутах"
@@ -538,18 +512,15 @@ async def record(
         try:
             s.vc = await voice.connect(timeout=15.0, reconnect=True)
         except BaseException:
-            # The SDK can register a client before the connection fails.
             s.vc = ctx.guild.voice_client
             raise
-        s.notice = await ctx.channel.send(board(s))
-        if (
-            s.move_pending
-            or not s.vc.is_connected()
-            or getattr(s.vc.channel, "id", None) != voice.id
-        ):
+        await asyncio.sleep(0.3)
+        if not s.vc.is_connected():
+            raise SetupError("Не удалось удержать голосовое соединение.")
+        ch_id = getattr(getattr(s.vc, "channel", None), "id", None)
+        if ch_id is not None and ch_id != voice.id:
             raise SetupError("Соединение с исходным каналом потеряно.")
-        if getattr(getattr(ctx.author, "voice", None), "channel", None) != voice.id:
-            raise SetupError("Вы вышли из голосового канала до начала записи.")
+        s.notice = await ctx.channel.send(board(s))
         limit = min(UPLOAD_CAP, getattr(ctx.guild, "filesize_limit", None) or UPLOAD_CAP)
         s.sink = Recorder(limit)
         s.sink.vc = s.vc
@@ -560,6 +531,7 @@ async def record(
                 loop.call_soon_threadsafe(recorded, s, error)
 
         s.vc.start_recording(s.sink, after)
+        s.ready = True
         s.watch = asyncio.create_task(watchdog(s))
         running = True
     except SetupError as exc:
@@ -585,7 +557,6 @@ async def record(
             )
     await ctx.followup.send(message, ephemeral=True)
 
-
 async def active(ctx):
     if not await allowed(ctx):
         return
@@ -597,7 +568,6 @@ async def active(ctx):
     else:
         return s
 
-
 async def end_command(ctx, cancel):
     s = await active(ctx)
     if not s:
@@ -607,16 +577,13 @@ async def end_command(ctx, cancel):
     text = await asyncio.shield(job)
     await ctx.followup.send(text, ephemeral=True)
 
-
 @bot.slash_command(name="stop", description="Остановить запись и отправить MP3 в канал логов")
 async def stop_recording(ctx):
     await end_command(ctx, False)
 
-
 @bot.slash_command(name="cancel", description="Отменить запись и удалить звук без отправки")
 async def cancel_recording(ctx):
     await end_command(ctx, True)
-
 
 async def toggle(ctx, paused):
     s = await active(ctx)
@@ -628,16 +595,13 @@ async def toggle(ctx, paused):
     if not s.ending:
         await update_notice(s, None)
 
-
 @bot.slash_command(name="pause", description="Приостановить запись. Лимит времени продолжит идти")
 async def pause_recording(ctx):
     await toggle(ctx, True)
 
-
 @bot.slash_command(name="resume", description="Продолжить запись без тишины на месте паузы")
 async def resume_recording(ctx):
     await toggle(ctx, False)
-
 
 @bot.slash_command(name="mark", description="Добавить метку времени к записи в логах")
 async def mark(ctx, label: api.Option(str, "Название события, до 60 символов")):
@@ -650,7 +614,6 @@ async def mark(ctx, label: api.Option(str, "Название события, д�
     line = f"• {duration(s.sink.elapsed())} — {api.utils.escape_markdown(label)}"
     s.marks.append(line)
     await ctx.respond(f"Метка добавлена — {line}", ephemeral=True)
-
 
 @bot.slash_command(name="rec_status", description="Проверить время, приём аудио и состояние записи")
 async def status(ctx):
@@ -673,7 +636,6 @@ async def status(ctx):
         if not s.sink.mixer.audible:
             text += "\n⚠️ Пока нет звука. Попросите участника сказать несколько слов."
     await ctx.respond(text, ephemeral=True)
-
 
 @bot.slash_command(
     name="rec_check", description="Проверить подключение, канал логов и кодировщик без записи"
@@ -707,7 +669,6 @@ async def check(ctx):
     lines.append("Команды — /rec, /rec_status, /mark, /pause, /resume, /stop, /cancel.")
     await ctx.followup.send("\n".join(lines), ephemeral=True)
 
-
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     token = os.getenv("BOT_TOKEN", "").strip()
@@ -715,4 +676,3 @@ if __name__ == "__main__":
         raise SystemExit("Задайте BOT_TOKEN в переменных окружения.")
     log.info("Запуск %s %s", PLATFORM, api.__version__)
     bot.run(token)
-
