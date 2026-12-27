@@ -1,6 +1,6 @@
 import os
-import discord
-from discord.ext import commands
+import pylolka as discord
+from pylolka.ext import commands
 
 TOKEN = os.getenv("BOT_TOKEN")
 LOG_CHANNEL_ID = 1027160870340610
@@ -14,7 +14,7 @@ async def once_done(sink: discord.sinks.WaveSink, channel: discord.TextChannel, 
     files = []
     for user_id, audio in sink.audio_data.items():
         files.append(discord.File(audio.file, filename=f"fraps_{user_id}.wav"))
-    
+
     target_channel = bot.get_channel(LOG_CHANNEL_ID) or channel
     if files:
         await target_channel.send("🎙️ **Запись голосового канала завершена:**", files=files)
@@ -43,3 +43,4 @@ async def stop_recording(ctx: discord.ApplicationContext):
         await ctx.respond("❌ Бот сейчас ничего не записывает.", ephemeral=True)
 
 bot.run(TOKEN)
+
