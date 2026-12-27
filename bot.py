@@ -3,6 +3,7 @@ import io
 import gc
 import time
 import wave
+import asyncio
 import traceback
 import numpy as np
 import av
@@ -19,6 +20,9 @@ LOG_CHANNEL_ID = 1027271922681856
 ADMIN_ROLE_IDS = []
 
 intents = discord.Intents.default()
+intents.voice_states = True
+intents.guilds = True
+
 bot = commands.Bot(intents=intents)
 connections = {}
 
@@ -44,13 +48,10 @@ class TimedWaveSink(discord.sinks.WaveSink):
             self.audio_data[user] = discord.sinks.AudioData(io.BytesIO())
             self.written_bytes[user] = 0
 
-        # Сколько байт должно быть записано к текущему моменту (192000 байт = 1 сек)
         expected_bytes = int((now - self.start_time) * 192000)
-        # Выравниваем по 4 байта (1 сэмпл стерео 16-бит)
         expected_bytes -= expected_bytes % 4
 
         missing_bytes = expected_bytes - self.written_bytes[user]
-        # Добавляем тишину только если пауза больше 0.15 сек (28800 байт), чтобы не резать слова
         if missing_bytes > 28800:
             self.audio_data[user].write(b"\x00" * missing_bytes)
             self.written_bytes[user] += missing_bytes
@@ -81,16 +82,13 @@ def mix_and_compress_to_mp3(audio_data_dict):
     if not tracks:
         return None
 
-    # Выравниваем дорожки по длине и сводим в один общий канал
     max_len = max(len(t) for t in tracks)
     mixed = np.zeros(max_len, dtype=np.int32)
     for t in tracks:
         mixed[:len(t)] += t
 
-    # Защита от перегруза громкости при наложении голосов
     mixed = np.clip(mixed, -32768, 32767).astype(np.int16)
 
-    # Переводим в формат (кадры, каналы) и сжимаем в MP3 через PyAV
     if channels > 1:
         mixed = mixed.reshape(-1, channels)
         layout = "stereo"
@@ -103,7 +101,6 @@ def mix_and_compress_to_mp3(audio_data_dict):
         stream = container.add_stream("mp3", rate=sample_rate)
         stream.bit_rate = 64000
 
-        # Режем на чанки по 1152 сэмпла для стабильного кодирования MP3
         chunk_size = 1152
         for i in range(0, len(mixed), chunk_size):
             chunk = np.ascontiguousarray(mixed[i:i + chunk_size].T)
@@ -119,15 +116,19 @@ def mix_and_compress_to_mp3(audio_data_dict):
     return out_buf
 
 
-async def once_done(sink: TimedWaveSink, channel: discord.TextChannel, starter_name: str, *args):
+async def process_and_send(sink: TimedWaveSink, vc, fallback_channel, starter_name: str):
+    if getattr(sink, "_processed", False):
+        return
+    sink._processed = True
+
     try:
         target_channel = bot.get_channel(LOG_CHANNEL_ID) or await bot.fetch_channel(LOG_CHANNEL_ID)
     except Exception:
-        target_channel = channel
+        target_channel = fallback_channel
 
     try:
-        if sink.vc and sink.vc.is_connected():
-            await sink.vc.disconnect()
+        if vc and vc.is_connected():
+            await vc.disconnect(force=True)
 
         if not sink.audio_data:
             return await target_channel.send(f"⚠️ Запись пустая (никто не говорил). Запускал: {starter_name}")
@@ -142,7 +143,6 @@ async def once_done(sink: TimedWaveSink, channel: discord.TextChannel, starter_n
             else:
                 await target_channel.send(f"⚠️ Запись оказалась пустой. Запускал: {starter_name}")
         except Exception as compress_err:
-            # Страховка: если сжатие дало сбой, кидаем исходные дорожки, чтобы не потерять фрапс
             err_short = str(compress_err)[:200]
             fallback_files = []
             for uid, audio in sink.audio_data.items():
@@ -164,14 +164,18 @@ async def once_done(sink: TimedWaveSink, channel: discord.TextChannel, starter_n
         gc.collect()
 
 
+async def once_done(sink: TimedWaveSink, channel: discord.TextChannel, starter_name: str, *args):
+    await process_and_send(sink, sink.vc, channel, starter_name)
+
+
 @bot.slash_command(name="rec", description="Зайти в голосовой канал и начать запись")
 async def record(ctx: discord.ApplicationContext):
     if not is_admin(ctx.author):
         return await ctx.respond("❌ У тебя нет прав для использования этой команды.", ephemeral=True)
 
     if ctx.guild.id in connections:
-        active_vc = connections[ctx.guild.id]
-        ch_name = active_vc.channel.name if active_vc and active_vc.channel else "другом канале"
+        vc_old, _, _, _ = connections[ctx.guild.id]
+        ch_name = vc_old.channel.name if vc_old and vc_old.channel else "другом канале"
         return await ctx.respond(
             f"⚠️ Бот уже ведёт запись в **{ch_name}**. Сначала останови её через `/stop`.",
             ephemeral=True
@@ -185,8 +189,9 @@ async def record(ctx: discord.ApplicationContext):
 
     try:
         vc = await voice.channel.connect(timeout=15.0, reconnect=True)
-        connections[ctx.guild.id] = vc
-        vc.start_recording(TimedWaveSink(), once_done, ctx.channel, ctx.author.display_name)
+        sink = TimedWaveSink()
+        connections[ctx.guild.id] = (vc, sink, ctx.channel, ctx.author.display_name)
+        vc.start_recording(sink, once_done, ctx.channel, ctx.author.display_name)
         await ctx.followup.send("🔴 **Запись пошла!** Чтобы остановить и отправить общий фрапс в логи, введи `/stop`.")
     except Exception as e:
         connections.pop(ctx.guild.id, None)
@@ -200,11 +205,13 @@ async def stop_recording(ctx: discord.ApplicationContext):
 
     if ctx.guild.id in connections:
         try:
-            vc = connections.pop(ctx.guild.id)
-            vc.stop_recording()
+            vc, sink, ch, starter = connections.pop(ctx.guild.id)
             await ctx.respond("⏹️ Останавливаю запись, свожу голоса и сжимаю в MP3...")
+            vc.stop_recording()
+            await asyncio.sleep(1.0)
+            await process_and_send(sink, vc, ch, starter)
         except Exception as e:
-            await ctx.respond(f"⚠️ Ошибка при остановке: `{e}`", ephemeral=True)
+            await ctx.followup.send(f"⚠️ Ошибка при остановке: `{e}`")
     else:
         await ctx.respond("❌ Бот сейчас ничего не записывает.", ephemeral=True)
 
