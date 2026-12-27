@@ -18,7 +18,7 @@ TOKEN = os.getenv("BOT_TOKEN")
 LOG_CHANNEL_ID = 1027271922681856
 ADMIN_ROLE_IDS = []
 
-intents = discord.intents.default()
+Intents = discord.intents.default()
 bot = commands.Bot(intents=intents)
 connections = {}
 
