@@ -9,7 +9,7 @@ except ImportError:
 
 TOKEN = os.getenv("BOT_TOKEN")
 
-LOG_CHANNEL_ID = 1027160870340610
+LOG_CHANNEL_ID = 1027271922681856
 
 intents = discord.Intents.default()
 bot = commands.Bot(intents=intents)
