@@ -1,6 +1,7 @@
 import os
 import io
 import gc
+import time
 import wave
 import traceback
 import numpy as np
@@ -17,14 +18,46 @@ TOKEN = os.getenv("BOT_TOKEN")
 LOG_CHANNEL_ID = 1027271922681856
 ADMIN_ROLE_IDS = []
 
-intents = discord.Intents.default()
+intents = discord.intents.default()
 bot = commands.Bot(intents=intents)
 connections = {}
+
 
 def is_admin(member):
     if not ADMIN_ROLE_IDS:
         return True
     return any(role.id in ADMIN_ROLE_IDS for role in getattr(member, "roles", []))
+
+
+class TimedWaveSink(discord.sinks.WaveSink):
+    def __init__(self):
+        super().__init__()
+        self.start_time = None
+        self.last_packet_time = {}
+
+    def write(self, data, user):
+        now = time.time()
+        if self.start_time is None:
+            self.start_time = now
+
+        if user not in self.audio_data:
+            self.audio_data[user] = discord.sinks.AudioData(io.BytesIO())
+            # Добавляем тишину от начала записи до первой фразы этого человека
+            initial_silence_sec = now - self.start_time
+            if initial_silence_sec > 0.05:
+                # 48000 Hz * 2 канала * 2 байта = 192000 байт в секунду
+                silence_bytes = b"\x00" * (int(initial_silence_sec * 48000) * 4)
+                self.audio_data[user].write(silence_bytes)
+        else:
+            # Добавляем тишину во время пауз, когда человек молчит
+            gap_sec = now - self.last_packet_time.get(user, now)
+            if gap_sec > 0.1:
+                silence_bytes = b"\x00" * (int(gap_sec * 48000) * 4)
+                self.audio_data[user].write(silence_bytes)
+
+        self.last_packet_time[user] = now
+        self.audio_data[user].write(data)
+
 
 def mix_and_compress_to_mp3(audio_data_dict):
     tracks = []
@@ -85,7 +118,8 @@ def mix_and_compress_to_mp3(audio_data_dict):
     out_buf.seek(0)
     return out_buf
 
-async def once_done(sink: discord.sinks.WaveSink, channel: discord.TextChannel, starter_name: str, *args):
+
+async def once_done(sink: TimedWaveSink, channel: discord.TextChannel, starter_name: str, *args):
     target_channel = bot.get_channel(LOG_CHANNEL_ID) or channel
     try:
         if sink.vc and sink.vc.is_connected():
@@ -98,7 +132,7 @@ async def once_done(sink: discord.sinks.WaveSink, channel: discord.TextChannel, 
             mp3_buf = mix_and_compress_to_mp3(sink.audio_data)
             if mp3_buf and mp3_buf.getbuffer().nbytes > 0:
                 await target_channel.send(
-                    f"🎙 **Общий фрапс голосового канала** (запускал: {starter_name}):",
+                    f"🎙️ **Общий фрапс голосового канала** (запускал: {starter_name}):",
                     file=discord.File(mp3_buf, filename="obzvon.mp3")
                 )
             else:
@@ -117,12 +151,14 @@ async def once_done(sink: discord.sinks.WaveSink, channel: discord.TextChannel, 
                     f"⚠️ Не удалось сжать (`{err_short}`), отправляю обычные дорожки (запускал: {starter_name}):",
                     files=fallback_files
                 )
+
     except Exception:
         err_text = traceback.format_exc()[-1000:]
         await target_channel.send(f"❌ **Критическая ошибка фрапса:**\n```py\n{err_text}\n```")
     finally:
         sink.audio_data.clear()
         gc.collect()
+
 
 @bot.slash_command(name="rec", description="Зайти в голосовой канал и начать запись")
 async def record(ctx: discord.ApplicationContext):
@@ -146,11 +182,12 @@ async def record(ctx: discord.ApplicationContext):
     try:
         vc = await voice.channel.connect(timeout=15.0, reconnect=True)
         connections[ctx.guild.id] = vc
-        vc.start_recording(discord.sinks.WaveSink(), once_done, ctx.channel, ctx.author.display_name)
+        vc.start_recording(TimedWaveSink(), once_done, ctx.channel, ctx.author.display_name)
         await ctx.followup.send("🔴 **Запись пошла!** Чтобы остановить и отправить общий фрапс в логи, введи `/stop`.")
     except Exception as e:
         connections.pop(ctx.guild.id, None)
         await ctx.followup.send(f"❌ Не удалось начать запись: `{e}`")
+
 
 @bot.slash_command(name="stop", description="Остановить запись и отправить аудио")
 async def stop_recording(ctx: discord.ApplicationContext):
@@ -161,10 +198,12 @@ async def stop_recording(ctx: discord.ApplicationContext):
         try:
             vc = connections.pop(ctx.guild.id)
             vc.stop_recording()
-            await ctx.respond("⏹ **Останавливаю запись, свожу голоса и сжимаю в MP3...**")
+            await ctx.respond("⏹️ **Останавливаю запись, свожу голоса и сжимаю в MP3...**")
         except Exception as e:
             await ctx.respond(f"⚠️ Ошибка при остановке: `{e}`", ephemeral=True)
     else:
         await ctx.respond("❌ Бот сейчас ничего не записывает.", ephemeral=True)
 
+
 bot.run(TOKEN)
+
