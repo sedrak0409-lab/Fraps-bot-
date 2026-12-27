@@ -7,7 +7,8 @@ except ImportError:
     import discord
     from discord.ext import commands
 
-TOKEN = "MTAyNzE1NjMzNzQyNzQ1Nw.Fb27S_ceYQyUfD0lHsTnkSE3fX43SDgPgvH27_XqLKE"
+TOKEN = os.getenv("BOT_TOKEN")
+
 LOG_CHANNEL_ID = 1027160870340610
 
 intents = discord.Intents.default()
