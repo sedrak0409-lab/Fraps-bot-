@@ -39,7 +39,7 @@ def number(name, default, low, high):
         raise ValueError(f"{name} должен быть целым числом от {low} до {high}.")
     return int(value)
 
-LOG_CHANNEL_ID = number("LOG_CHANNEL_ID", 1027271922681856, 1, 2**64 - 1)
+LOG_CHANNEL_ID = number("LOG_CHANNEL_ID", 1027722413656064, 1, 2**64 - 1)
 roles = os.getenv("ADMIN_ROLE_IDS", "1027267297527808").split(",")
 if any(not r.strip().isdecimal() or not 0 < int(r) < 2**64 for r in roles):
     raise ValueError("ADMIN_ROLE_IDS должен содержать ID ролей через запятую.")
