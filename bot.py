@@ -41,7 +41,7 @@ def number(name, default, low, high):
     return int(value)
 
 
-LOG_CHANNEL_ID = number("LOG_CHANNEL_ID", 102727413656064, 1, 2**64 - 1)
+LOG_CHANNEL_ID = number("LOG_CHANNEL_ID", 1027722413656064, 1, 2**64 - 1)
 roles = os.getenv(
     "ADMIN_ROLE_IDS",
     "765975477206016,765975478942720,765975477779456,848824057070592,"
