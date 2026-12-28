@@ -48,7 +48,7 @@ if any(not r.strip().isdecimal() or not 0 < int(r) < 2**64 for r in roles):
 ADMIN_ROLE_IDS = frozenset(map(int, roles))
 MAX_MINUTES = number("MAX_MINUTES", 60, 1, 240)
 EMPTY_SECONDS = number("EMPTY_SECONDS", 30, 0, 3600)
-UPLOAD_CAP = number("UPLOAD_MIB", 8, 1, 100) * 1024**2
+UPLOAD_CAP = number("UPLOAD_MIB", 95, 1, 100) * 1024**2
 intents = api.Intents.default()
 intents.voice_states = True
 intents.guilds = True
