@@ -40,7 +40,7 @@ def number(name, default, low, high):
     return int(value)
 
 LOG_CHANNEL_ID = number("LOG_CHANNEL_ID", 1027722413656064, 1, 2**64 - 1)
-roles = os.getenv("ADMIN_ROLE_IDS", "1027267297527808").split(",")
+roles = os.getenv("ADMIN_ROLE_IDS", "765975465950208, 765975467654144, 765975469358080, 851930192151552, 765975472176128, 765975471029248, 765975471602688, 765975476091904, 765975473290240, 765975473830912, 848824057070592, 765975477779456, 765975478942720, 765975477206016, 1027722413656064").split(",")
 if any(not r.strip().isdecimal() or not 0 < int(r) < 2**64 for r in roles):
     raise ValueError("ADMIN_ROLE_IDS должен содержать ID ролей через запятую.")
 ADMIN_ROLE_IDS = frozenset(map(int, roles))
