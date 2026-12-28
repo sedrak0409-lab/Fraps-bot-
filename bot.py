@@ -41,14 +41,19 @@ def number(name, default, low, high):
     return int(value)
 
 
-LOG_CHANNEL_ID = number("LOG_CHANNEL_ID", 102772413656064, 1, 2**64 - 1)
-roles = os.getenv("ADMIN_ROLE_IDS", "765075465959208, 765075467654144, 765075469398800, 851930192151552, 765075472176128").split(",")
+LOG_CHANNEL_ID = number("LOG_CHANNEL_ID", 102727413656064, 1, 2**64 - 1)
+roles = os.getenv(
+    "ADMIN_ROLE_IDS",
+    "765975477206016,765975478942720,765975477779456,848824057070592,"
+    "765975473830912,765975473290240,765975476091904,765975471602688,"
+    "765975471029248,765975472176128,851930192151552,765975469358080",
+).split(",")
 if any(not r.strip().isdecimal() or not 0 < int(r) < 2**64 for r in roles):
     raise ValueError("ADMIN_ROLE_IDS должен содержать ID ролей через запятую.")
 ADMIN_ROLE_IDS = frozenset(map(int, roles))
 MAX_MINUTES = number("MAX_MINUTES", 60, 1, 240)
 EMPTY_SECONDS = number("EMPTY_SECONDS", 30, 0, 3600)
-UPLOAD_CAP = number("UPLOAD_MIB", 95, 1, 100) * 1024**2
+UPLOAD_CAP = number("UPLOAD_MIB", 8, 1, 100) * 1024**2
 intents = api.Intents.default()
 intents.voice_states = True
 intents.guilds = True
@@ -83,7 +88,7 @@ class Parts:
             self.stream.codec_context.layout = "mono"
             self.stream.codec_context.bit_rate = BITRATE
             self.frames = 0
-        # Soft knee only on peaks: A lone quiet speaker stays at the original level.
+        # Soft knee only on peaks: a lone quiet speaker stays at the original level.
         data = self_samples.astype(np.float32)
         loud = np.abs(data) > 24000
         data[loud] = np.sign(data[loud]) * (
@@ -169,7 +174,7 @@ class Mixer:
 
 
 class Recorder(api.sinks.Sink):
-    _sink_listeners = ()
+    _sink_listeners = {}
 
     def walk_children(self, *, with_self=False):
         return iter((self,) if with_self else ())
@@ -372,7 +377,7 @@ def request_end(s, reason, cancel=False, *, natural=False):
     if s.ending is None and sessions.get(s.gid) is s and s.sink is not None:
         if cancel:
             s.sink.discard.set()
-        s.sink.cleanup()
+            s.sink.cleanup()
         s.ending = asyncio.create_task(finalize(s, reason, cancel, natural))
     return s.ending
 
@@ -396,7 +401,7 @@ async def upload(s):
         return "Аудио не получено. Проверьте голосовое соединение и права бота."
     details = f"🎙 <#{s.voice.id}> · начал <@{s.author}> · {duration(s.sink.elapsed())}"
     if s.sink.drops or s.problem:
-        details += "\n⚠ Запись может быть неполной."
+        details += "\n⚠️ Запись может быть неполной."
     if s.marks:
         details += "\n" + "\n".join(s.marks)
     try:
@@ -412,7 +417,7 @@ async def upload(s):
             sent += 1
     except Exception:
         log.exception("Ошибка отправки в канал логов сервера %s", s.gid)
-        return f"⚠ Подтверждена отправка {sent} из {total} частей. Проверьте канал логов."
+        return f"⚠️ Подтверждена отправка {sent} из {total} частей. Проверьте канал логов."
     return f"В логи отправлено частей MP3 — {sent}."
 
 
@@ -430,7 +435,7 @@ async def finalize(s, reason, cancel, natural):
                 s.problem = True
                 log.exception("Нет подтверждения остановки записи на сервере %s", s.gid)
         offline = await disconnect(s.vc)
-        await update_notice(s, f"⏳ Запись завершена — {reason}. Обработка...")
+        await update_notice(s, f"⏹ Запись завершена · {reason}. Обработка…")
         await asyncio.to_thread(s.sink.finish, cancel)
         if cancel:
             outcome = "Запись отменена и удалена без отправки."
@@ -450,7 +455,7 @@ async def finalize(s, reason, cancel, natural):
                 sessions.pop(s.gid)
     if not offline:
         outcome += " Проверьте отключение бота от голосового канала."
-    text = f"⏹ {duration(s.sink.elapsed())} — {reason}. {outcome}"
+    text = f"⏹ {duration(s.sink.elapsed())} · {reason}. {outcome}"
     await update_notice(s, text)
     return text
 
@@ -467,9 +472,9 @@ def stop_reason(s, now):
             return "потеряно соединение"
     else:
         s.disconnected_since = None
-    ch_id = getattr(getattr(s.vc, "channel", None), "id", None)
-    if ch_id is not None and ch_id != s.voice.id:
-        return "бот перемещён в другой канал"
+        ch_id = getattr(getattr(s.vc, "channel", None), "id", None)
+        if ch_id is not None and ch_id != s.voice.id:
+            return "бот перемещён в другой канал"
     if EMPTY_SECONDS:
         states = getattr(s.voice, "voice_states", None)
         if states is not None:
@@ -556,7 +561,7 @@ async def record(
         s.sink.vc = s.vc
         loop = asyncio.get_running_loop()
 
-        async def after(arg=None, error=None):
+        def after(arg=None, error=None):
             err = error if error is not None else (arg if isinstance(arg, BaseException) else None)
             if not loop.is_closed():
                 loop.call_soon_threadsafe(recorded, s, err)
@@ -650,9 +655,9 @@ async def mark(ctx, label: api.Option(str, "Название события, д�
     label = " ".join(label.split())
     if not 1 <= len(label) <= 60 or len(s.marks) >= 10:
         return await ctx.respond("Допускается до 10 меток по 1–60 символов.", ephemeral=True)
-    line = f"• {duration(s.sink.elapsed())} — {api.utils.escape_markdown(label)}"
+    line = f"• `{duration(s.sink.elapsed())}` — {api.utils.escape_markdown(label)}"
     s.marks.append(line)
-    await ctx.respond(f"Метка добавлена — {line}", ephemeral=True)
+    await ctx.respond(f"Метка добавлена: {line}", ephemeral=True)
 
 
 @bot.slash_command(name="rec_status", description="Проверить время, приём аудио и состояние записи")
@@ -672,12 +677,12 @@ async def status(ctx):
             people_count = len(s.sink.people)
             drops_count = s.sink.drops
         text = (
-            f"{board(s)}\nВ записи {duration(s.sink.elapsed())} · до автоостановки {duration(remaining)}\n"
+            f"{board(s)}\nВ записи `{duration(s.sink.elapsed())}` · до автоостановки `{duration(remaining)}`\n"
             f"Источников аудио — {people_count} · меток — {len(s.marks)}\n"
             f"Пропущено пакетов — {drops_count}"
         )
         if not s.sink.mixer.audible:
-            text += "\n⚠ Пока нет звука. Попросите участника сказать несколько слов."
+            text += "\n⚠️ Пока нет звука. Попросите участника сказать несколько слов."
     await ctx.respond(text, ephemeral=True)
 
 
