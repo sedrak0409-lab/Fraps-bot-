@@ -51,7 +51,7 @@ roles = os.getenv(
 if any(not r.strip().isdecimal() or not 0 < int(r) < 2**64 for r in roles):
     raise ValueError("ADMIN_ROLE_IDS должен содержать ID ролей через запятую.")
 ADMIN_ROLE_IDS = frozenset(map(int, roles))
-MAX_MINUTES = number("MAX_MINUTES", 60, 1, 240)
+MAX_MINUTES = number("MAX_MINUTES", 90, 1, 240)
 EMPTY_SECONDS = number("EMPTY_SECONDS", 30, 0, 3600)
 UPLOAD_CAP = number("UPLOAD_MIB", 95, 1, 100) * 1024**2
 intents = api.Intents.default()
@@ -202,10 +202,10 @@ class Recorder(api.sinks.Sink):
 
     def elapsed(self):
         with self.lock:
-            now = self.stopped if self.stopped is not None else self.clock()
+            row = self.stopped if self.stopped is not None else self.clock()
             if self.pause_at is not None:
-                now = self.pause_at
-            return max(0, now - self.started - self.paused_time)
+                row = self.pause_at
+            return max(0, row - self.started - self.paused_time)
 
     def pause(self, value):
         with self.lock:
@@ -240,8 +240,11 @@ class Recorder(api.sinks.Sink):
     def cleanup(self):
         with self.lock:
             if self.stopped is None:
+                if self.pause_at is not None:
+                    self.paused_time += self.clock() - self.pause_at
+                    self.pause_at = None
                 self.stopped = self.clock()
-            self.finished = True
+                self.finished = True
 
     def _run(self):
         try:
@@ -306,7 +309,7 @@ async def allowed(ctx):
     if not ctx.guild:
         await ctx.respond("Эта команда доступна только на сервере.", ephemeral=True)
     elif not can_manage(ctx.author):
-        await ctx.respond("Для управления записью нужна разрешённая роль.", ephemeral=True)
+        await ctx.respond("Для управления записью нужна разрешенная роль.", ephemeral=True)
     else:
         return True
     return False
@@ -333,7 +336,7 @@ async def destination(guild):
 def check_voice(ctx):
     voice = getattr(getattr(ctx.author, "voice", None), "channel", None)
     if voice is None:
-        raise SetupError("Сначала войдите в голосовой канал.")
+        raise SetupError("Сначала войдите в голосовую канал.")
     p = voice.permissions_for(ctx.guild.me)
     if not (p.view_channel and p.connect):
         raise SetupError("Боту нужны права видеть голосовой канал и подключаться к нему.")
@@ -341,9 +344,9 @@ def check_voice(ctx):
 
 
 def board(s):
-    state = "⏸ Запись на паузе" if s.sink and s.sink.pause_at is not None else "🔴 Идёт запись"
+    state = "⏸ Запись на паузе" if s.sink and s.sink.pause_at is not None else "🔴 Идет запись"
     return (
-        f"{state} в <#{s.voice.id}> · начал <@{s.author}> · лимит {s.seconds // 60} мин.\n"
+        f"{state} • <#{s.voice.id}> • начал <@{s.author}> • лимит {s.seconds // 60} мин.\n"
         "Записываются голоса участников. Управление — `/pause`, `/resume`, `/stop`, `/cancel`."
     )
 
@@ -377,7 +380,7 @@ def request_end(s, reason, cancel=False, *, natural=False):
     if s.ending is None and sessions.get(s.gid) is s and s.sink is not None:
         if cancel:
             s.sink.discard.set()
-            s.sink.cleanup()
+        s.sink.cleanup()
         s.ending = asyncio.create_task(finalize(s, reason, cancel, natural))
     return s.ending
 
@@ -398,8 +401,8 @@ async def upload(s):
     total = len(parts.files)
     sent = 0
     if not total:
-        return "Аудио не получено. Проверьте голосовое соединение и права бота."
-    details = f"🎙 <#{s.voice.id}> · начал <@{s.author}> · {duration(s.sink.elapsed())}"
+        return "Аудио не получено. Проверьте голосовой соединение и права бота."
+    details = f"🎙 <#{s.voice.id}> • канал <@{s.author}> • {duration(s.sink.elapsed())}"
     if s.sink.drops or s.problem:
         details += "\n⚠️ Запись может быть неполной."
     if s.marks:
@@ -435,7 +438,7 @@ async def finalize(s, reason, cancel, natural):
                 s.problem = True
                 log.exception("Нет подтверждения остановки записи на сервере %s", s.gid)
         offline = await disconnect(s.vc)
-        await update_notice(s, f"⏹ Запись завершена · {reason}. Обработка…")
+        await update_notice(s, f"⏹ Запись завершена ({reason}). Обработка…")
         await asyncio.to_thread(s.sink.finish, cancel)
         if cancel:
             outcome = "Запись отменена и удалена без отправки."
@@ -455,7 +458,7 @@ async def finalize(s, reason, cancel, natural):
                 sessions.pop(s.gid)
     if not offline:
         outcome += " Проверьте отключение бота от голосового канала."
-    text = f"⏹ {duration(s.sink.elapsed())} · {reason}. {outcome}"
+    text = f"⏹ {duration(s.sink.elapsed())} • {reason}. {outcome}"
     await update_notice(s, text)
     return text
 
@@ -463,7 +466,7 @@ async def finalize(s, reason, cancel, natural):
 def stop_reason(s, now):
     if s.sink.failed.is_set():
         return "ошибка обработки звука"
-    if now >= s.sink.started + s.seconds:
+    if s.sink.elapsed() >= s.seconds:
         return "достигнут лимит времени"
     if not s.vc.is_connected():
         if s.disconnected_since is None:
@@ -474,7 +477,7 @@ def stop_reason(s, now):
         s.disconnected_since = None
         ch_id = getattr(getattr(s.vc, "channel", None), "id", None)
         if ch_id is not None and ch_id != s.voice.id:
-            return "бот перемещён в другой канал"
+            return "бот перемещен в другой канал"
     if EMPTY_SECONDS:
         states = getattr(s.voice, "voice_states", None)
         if states is not None:
@@ -519,7 +522,7 @@ async def on_voice_state_update(member, before, after):
 async def record(
     ctx,
     minutes: api.Option(
-        int, "Длительность в минутах с учётом пауз", min_value=1, max_value=MAX_MINUTES
+        int, "Длительность в минутах (без учета пауз)", min_value=1, max_value=MAX_MINUTES
     ) = MAX_MINUTES,
 ):
     if not await allowed(ctx):
@@ -549,7 +552,7 @@ async def record(
         except BaseException:
             s.vc = ctx.guild.voice_client
             raise
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.5)
         if not s.vc.is_connected():
             raise SetupError("Не удалось удержать голосовое соединение.")
         ch_id = getattr(getattr(s.vc, "channel", None), "id", None)
@@ -589,7 +592,7 @@ async def record(
         message = "Запись запущена. `/rec_status` покажет, поступает ли звук."
         if PLATFORM == "discord":
             message += (
-                "\nВ Discord приём аудио может быть ограничен DAVE. Проверьте звук в начале звонка."
+                "\nВ Discord прием аудио может быть ограничен DAVE. Проверьте звук в начале звонка."
             )
         await ctx.followup.send(message, ephemeral=True)
 
@@ -601,7 +604,7 @@ async def active(ctx):
     if not s:
         await ctx.respond("Запись не запущена.", ephemeral=True)
     elif s.ending or not s.sink:
-        await ctx.respond("Идёт подключение или завершение записи.", ephemeral=True)
+        await ctx.respond("Идет подключение или завершение записи.", ephemeral=True)
     else:
         return s
 
@@ -637,7 +640,7 @@ async def toggle(ctx, paused):
         await update_notice(s, None)
 
 
-@bot.slash_command(name="pause", description="Приостановить запись. Лимит времени продолжит идти")
+@bot.slash_command(name="pause", description="Приостановить запись. Лимит времени не расходуется")
 async def pause_recording(ctx):
     await toggle(ctx, True)
 
@@ -660,7 +663,7 @@ async def mark(ctx, label: api.Option(str, "Название события, д�
     await ctx.respond(f"Метка добавлена: {line}", ephemeral=True)
 
 
-@bot.slash_command(name="rec_status", description="Проверить время, приём аудио и состояние записи")
+@bot.slash_command(name="rec_status", description="Проверить время, прием аудио и состояние записи")
 async def status(ctx):
     if not await allowed(ctx):
         return
@@ -668,21 +671,21 @@ async def status(ctx):
     if not s:
         text = "Активной записи нет. Для запуска — `/rec`."
     elif s.ending:
-        text = "Запись остановлена. Идёт обработка."
+        text = "Запись остановлена. Идет обработка."
     elif not s.sink:
         text = "Подключаюсь к голосовому каналу."
     else:
-        remaining = s.seconds - (time.monotonic() - s.sink.started)
+        remaining = s.seconds - s.sink.elapsed()
         with s.sink.lock:
             people_count = len(s.sink.people)
             drops_count = s.sink.drops
         text = (
-            f"{board(s)}\nВ записи `{duration(s.sink.elapsed())}` · до автоостановки `{duration(remaining)}`\n"
-            f"Источников аудио — {people_count} · меток — {len(s.marks)}\n"
+            f"{board(s)}\nВ записи `{duration(s.sink.elapsed())}` • до автоостановки `{duration(remaining)}`\n"
+            f"Источников аудио — {people_count} • меток — {len(s.marks)}\n"
             f"Пропущено пакетов — {drops_count}"
         )
         if not s.sink.mixer.audible:
-            text += "\n⚠️ Пока нет звука. Попросите участника сказать несколько слов."
+            text += "\n⚠️ Пока нет звука. Попросите участников сказать несколько слов."
     await ctx.respond(text, ephemeral=True)
 
 
@@ -693,7 +696,7 @@ async def check(ctx):
     if not await allowed(ctx):
         return
     await ctx.defer(ephemeral=True)
-    lines = [f"{PLATFORM} · {api.__version__} · максимум {MAX_MINUTES} мин."]
+    lines = [f"**{PLATFORM}** (`{api.__version__}`) • максимум `{MAX_MINUTES}` мин."]
     try:
         await destination(ctx.guild)
         lines.append("✅ Доступ к логам и отправка вложений.")
@@ -701,7 +704,7 @@ async def check(ctx):
         lines.append(str(exc))
     except Exception:
         log.exception("Проверка логов")
-        lines.append("Канал логов недоступен. Проверьте LOG_CHANNEL_ID.")
+        lines.append("Канал логов недоступен. Проверьте `LOG_CHANNEL_ID`.")
     try:
         check_voice(ctx)
         lines.append("✅ Есть право подключения к вашему каналу.")
@@ -720,7 +723,7 @@ async def check(ctx):
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     token = os.getenv("BOT_TOKEN", "").strip()
     if not token:
         raise SystemExit("Задайте BOT_TOKEN в переменных окружения.")
